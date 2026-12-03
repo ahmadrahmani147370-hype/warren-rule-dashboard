@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="ur-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Warren Rules Dashboard</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#777);--link:var(--tg-theme-link-color,#2481cc);--btn:var(--tg-theme-button-color,#2481cc);--btx:var(--tg-theme-button-text-color,#fff);--sec:var(--tg-theme-secondary-bg-color,#f1f1f1);--green:#2eb872;--yellow:#e6a817;--red:#e5484d}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,Roboto,"Segoe UI",sans-serif;padding:12px 12px 40px}
+h1{font-size:18px;margin:4px 0 10px}h2{font-size:15px;margin:18px 0 8px;color:var(--hint);text-transform:uppercase;letter-spacing:.04em}
+.card{background:var(--sec);border-radius:14px;padding:12px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.hint{color:var(--hint);font-size:12.5px}.big{font-size:34px;font-weight:700}
+.gauge{height:10px;border-radius:6px;background:linear-gradient(90deg,#e5484d,#e6a817 50%,#2eb872);position:relative;margin:8px 0}
+.gauge i{position:absolute;top:-4px;width:4px;height:18px;background:var(--tx);border-radius:2px;transform:translateX(-2px)}
+.pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:12px;font-weight:600;color:#fff}
+.g{background:var(--green)}.y{background:var(--yellow)}.r{background:var(--red)}
+.pos{color:var(--green)}.neg{color:var(--red)}
+.coin{cursor:pointer}.coin .detail{display:none;margin-top:10px;border-top:1px solid rgba(128,128,128,.25);padding-top:8px}
+.coin.open .detail{display:block}
+.rule{padding:6px 0;font-size:13.5px}.rule b{display:block}
+.kv{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;margin:6px 0}
+.kv span{white-space:nowrap}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(128,128,128,.4);background:var(--bg);color:var(--tx);font-size:16px}
+button{background:var(--btn);color:var(--btx);border:0;border-radius:12px;padding:11px 14px;font-size:15px;font-weight:600}
+button:disabled{opacity:.5}
+.search{display:flex;gap:8px}.search input{flex:1}
+.err{color:var(--red);padding:8px 0}
+.disc{font-size:11.5px;color:var(--hint);margin-top:16px;text-align:center}
+.warn{background:rgba(229,72,77,.12);border-radius:8px;padding:6px 8px;margin:6px 0;font-size:13px}
+a{color:var(--link)}
+.sk{opacity:.6}
+</style>
+</head>
+<body>
+<div class="row"><h1>📊 Warren Rules Dashboard</h1><button id="refresh" style="padding:7px 11px">🔄</button></div>
+<div id="err" class="err"></div>
+
+<h2>Market mood</h2>
+<div id="mood" class="card sk">Load ho raha hai…</div>
+
+<h2>Bot ke top picks</h2>
+<div class="row" style="margin-bottom:8px"><span class="hint" id="scaninfo"></span></div>
+<div id="picks"></div>
+
+<h2>Coin analyse karein</h2>
+<div class="search"><input id="q" placeholder="Symbol likhein, jaise BTC, SOL, PEPE" autocapitalize="characters" autocomplete="off"><button id="go">Parakho</button></div>
+<div id="result" style="margin-top:10px"></div>
+
+<h2>Recent alerts</h2>
+<div id="hist"></div>
+
+<div class="disc">⚠️ Yeh financial advice nahi hai. Sirf research ke liye — apni tehqeeq khud karein, sirf utna lagayein jo kho sakte hain.</div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pct = x => x == null ? "?" : `<span class="${x >= 0 ? "pos" : "neg"}">${x >= 0 ? "+" : ""}${x.toFixed(1)}%</span>`;
+const VCLS = {"Dekhne layak": ["g", "🟢"], "Intezar karo": ["y", "🟡"], "Door raho": ["r", "🔴"]};
+const safeUrl = u => /^https?:\/\//i.test(u || "") ? esc(u) : "";
+const DATA_URLS = ["https://raw.githubusercontent.com/ahmadrahmani147370-hype/warren-rule-dashboard/main/data.json", "data.json"];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function getJson(url, tries = 3) {
+  let err;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.status === 429) { await sleep(6000 * (i + 1)); err = new Error("API limit — thori der baad dobara try karein"); continue; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return await r.json();
+    } catch (e) { err = e; await sleep(1500); }
+  }
+  throw err;
+}
+function ago(t) {
+  if (!t) return "";
+  const m = Math.round((Date.now() / 1000 - t) / 60);
+  return m < 1 ? "abhi" : m < 60 ? `${m} minute pehle` : m < 1440 ? `${Math.round(m / 60)} ghante pehle` : `${Math.round(m / 1440)} din pehle`;
+}
+/* ---------- formatting ---------- */
+function fp(x) { if (x == null) return "?"; if (x >= 1000) return "$" + Math.round(x).toLocaleString("en-US"); if (x >= 1) return "$" + x.toFixed(2); if (x >= 0.01) return "$" + x.toFixed(4); return "$" + x.toFixed(8).replace(/0+$/, ""); }
+function fb(x) { if (x == null) return "?"; for (const [d, s] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) if (Math.abs(x) >= d) return "$" + (x / d).toFixed(2) + s; return "$" + Math.round(x); }
+const sg = x => x == null ? "?" : (x >= 0 ? "+" : "") + x.toFixed(1) + "%";
+const fngLabel = v => v <= 24 ? "Extreme Fear (bohat zyada darr)" : v <= 44 ? "Fear (darr)" : v <= 55 ? "Neutral" : v <= 74 ? "Greed (laalach)" : "Extreme Greed (bohat zyada laalach)";
+const RN = {1: "Capital bachao", 2: "Darr / Laalach", 3: "Sabr (entry)", 4: "Ilm (samajh)", 5: "Value"};
+
+/* ---------- 5-rule scoring (same logic as the bot, client side) ---------- */
+function posPct(rank, dex, fng) { let b = dex ? 0.5 : rank && rank <= 20 ? 5 : rank && rank <= 100 ? 3 : rank && rank <= 300 ? 2 : 1; return fng >= 75 ? b / 2 : b; }
+function finish(a) {
+  a.score = Object.values(a.ok).filter(Boolean).length;
+  if (a.ok[1] && a.score >= 4) a.verdict = "Dekhne layak";
+  else if (a.score >= 3 && !a.chase) a.verdict = "Intezar karo";
+  else a.verdict = "Door raho";
+  if (a.chase) a.verdict = a.score < 4 ? "Door raho" : "Intezar karo";
+  a.rules = [1, 2, 3, 4, 5].map(i => ({n: i, name: RN[i], ok: !!a.ok[i], why: a.why[i], red: a.red[i]}));
+  const z = a.zraw;
+  a.zone = z ? {lo: fp(z.lo), hi: fp(z.hi), in: !!z.in, dex: !!z.dex} : null;
+  const stop = z ? (a.kind === "cg" ? z.lo * 0.93 : a.price * 0.8) : null;
+  a.stop = stop ? fp(stop) : null; a.stop_pct = stop ? Math.round((a.price - stop) / a.price * 100) : null;
+  a.news = []; return a;
+}
+function analyzeCG(c, det, prices, fng, trending) {
+  const price = c.current_price, mcap = c.market_cap || 0, vol = c.total_volume || 0, rank = c.market_cap_rank;
+  const ch24 = c.price_change_percentage_24h_in_currency ?? c.price_change_percentage_24h, ch7 = c.price_change_percentage_7d_in_currency;
+  const fdv = c.fully_diluted_valuation, athd = c.ath_change_percentage;
+  const why = {1: [], 2: [], 3: [], 4: [], 5: []}, red = {1: [], 2: [], 3: [], 4: [], 5: []}, ok = {}, unknown = [];
+  if (!det) { det = {}; unknown.push("project detail load nahi hui (API limit)"); }
+  let ageDays = null;
+  if (det.genesis) { const t = Date.parse(det.genesis); if (!isNaN(t)) ageDays = Math.floor((Date.now() - t) / 864e5); }
+  const vm = mcap ? vol / mcap : 0;
+  let r1 = true;
+  if (mcap >= 100e6) why[1].push(`MCap ${fb(mcap)} — kaafi bara`); else { r1 = false; red[1].push(`MCap sirf ${fb(mcap)} — chhota coin, risky`); }
+  if (vol >= 5e6) why[1].push(`24h volume ${fb(vol)} — liquidity theek`); else { r1 = false; red[1].push(`24h volume sirf ${fb(vol)} — nikalna mushkil ho sakta hai`); }
+  if (vm > 1) { r1 = false; red[1].push(`Volume/MCap ${vm.toFixed(2)} bohat zyada — hype ya wash-trading ka shak`); }
+  else if (vm < 0.01) { r1 = false; red[1].push(`Volume/MCap ${vm.toFixed(3)} bohat kam — dilchaspi kam`); }
+  else why[1].push(`Volume/MCap ${vm.toFixed(2)} — normal range`);
+  if (ch24 != null && ch24 > 30) { r1 = false; red[1].push(`24h mein ${sg(ch24)} pump — scam/pump-dump risk`); }
+  if (ageDays != null && ageDays < 180) { r1 = false; red[1].push("Coin naya hai — purane coins se zyada risk"); }
+  else if (ageDays != null) why[1].push(`Coin ~${ageDays >= 365 ? Math.floor(ageDays / 365) + "y" : Math.floor(ageDays / 30) + " mahine"} purana`);
+  ok[1] = r1;
+  const chase = ch24 != null && ch24 >= 20; let r2 = true;
+  if (chase) { r2 = false; red[2].push(`24h mein ${sg(ch24)} — CHASE MAT KARO, pump ke peeche mat bhaago`); }
+  if (fng >= 61) {
+    if ((ch24 || 0) > 5) { r2 = false; red[2].push(`Market greedy (${fng}) aur coin already upar — FOMO se bacho`); }
+    else if (!chase) why[2].push(`Market greedy (${fng}) lekin coin thanda hai — theek, bas ehtiyat`);
+  } else if (fng <= 40) {
+    if (!chase) { why[2].push(`Market mein darr hai (${fng}) — Buffett: jab sab dar rahe hon tab mauqe dhoondo`); if ((ch7 || 0) <= -5) why[2].push(`7d ${sg(ch7)} — darr ki wajah se sasta hua`); }
+  } else {
+    if ((ch24 || 0) > 12) { r2 = false; red[2].push(`Market neutral (${fng}) magar coin ${sg(ch24)} bhaag chuka`); }
+    else why[2].push(`Market neutral (${fng}), coin mein FOMO nahi (${sg(ch24)})`);
+  }
+  ok[2] = r2;
+  let zraw = null, r3 = false;
+  if (prices && prices.length >= 48) {
+    const hi = Math.max(...prices), lo = Math.min(...prices);
+    const pos = hi > lo ? (price - lo) / (hi - lo) : 0.5;
+    const baseHi = lo + 0.3 * (hi - lo);
+    const zh = price <= baseHi * 1.02 ? Math.min(baseHi, price * 1.01) : baseHi;
+    let zl = Math.max(lo, zh * 0.92); if (zl >= zh) zl = zh * 0.97;
+    const inz = zl * 0.97 <= price && price <= zh * 1.02, knife = ch24 != null && ch24 <= -10;
+    zraw = {lo: zl, hi: zh, in: inz};
+    if (inz && knife) red[3].push(`Price zone mein hai lekin 24h ${sg(ch24)} gir raha hai — girna ruke phir dheere dheere entry lein (falling knife mat pakdo)`);
+    else if (inz) { r3 = true; why[3].push(`Price 14-din ki range ke neeche hisse mein (${Math.round(pos * 100)}%) — support ke qareeb, entry zone mein`); }
+    else if (price < zl * 0.97) red[3].push(`Price support (${fp(zl)}) ke neeche toot chuka — girna jaari ho sakta hai, ruk kar dekhein`);
+    else red[3].push(`Price range ke upar hisse mein (${Math.round(pos * 100)}%) — pullback ka intezar karein, zone ${fp(zl)}–${fp(zh)}`);
+  } else { unknown.push("entry zone nikalne ke liye history nahi mili"); red[3].push("Entry zone nikal nahi saka — intezar karein"); }
+  ok[3] = r3;
+  const r4 = !!(det.desc && det.home && (det.categories?.length || det.hashing || det.chain || (rank && rank <= 50)));
+  if (r4) why[4].push("Project ki category/website/links maloom hain — samajhna mumkin hai"); else red[4].push("Project ki maloomat adhoori — khud padh kar hi samajh aaye to lein");
+  if (!det.genesis) unknown.push("launch date maloom nahi");
+  if (!det.twitter) unknown.push("official X/Twitter link nahi mila");
+  ok[4] = r4;
+  let r5 = true;
+  if (rank && rank <= 200) why[5].push(`Market cap rank #${rank} — established project`); else { r5 = false; red[5].push(`Rank #${rank || "?"} — value saabit karna mushkil, sirf sasti price kaafi nahi`); }
+  if (fdv && mcap && fdv / mcap > 2.5) { r5 = false; red[5].push(`FDV/MCap ${(fdv / mcap).toFixed(1)}x — baad mein bohat supply unlock ho sakti hai`); }
+  else if (fdv && mcap) why[5].push(`FDV/MCap ${(fdv / mcap).toFixed(1)}x — supply dilution zyada nahi`);
+  if (athd != null) { if (athd <= -30) why[5].push(`ATH se ${athd.toFixed(0)}% neeche — discount, magar yeh sirf sasta hone ki wajah nahi`); else if (athd > -10) red[5].push("ATH ke bilkul qareeb — value margin kam"); }
+  ok[5] = r5;
+  const tags = ["Aap ne khud poocha (search)"]; if (trending) tags.push("CoinGecko par trending hai");
+  return finish({id: c.id, kind: "cg", name: c.name, sym: c.symbol.toUpperCase(), price, price_s: fp(price), ch24, ch7, mcap_s: fb(mcap), vol_s: fb(vol), liq_s: null, rank, chase, ok, why, red, unknown, zraw, tags, pos: posPct(rank, false, fng),
+    det: {categories: det.categories || [], chain: det.chain || "", desc: det.desc || "", home: det.home || "", twitter: det.twitter || "", url: "", cg: "https://www.coingecko.com/en/coins/" + c.id}});
+}
+function analyzeDex(p, fng) {
+  const bt = p.baseToken || {}, price = parseFloat(p.priceUsd || 0), liq = (p.liquidity || {}).usd || 0, fdv = p.fdv || p.marketCap || 0, vol = (p.volume || {}).h24 || 0;
+  const pcg = p.priceChange || {}, ch24 = pcg.h24, ch1 = pcg.h1, created = p.pairCreatedAt, age = created ? (Date.now() - created) / 864e5 : null;
+  const tx = (p.txns || {}).h24 || {}, buys = tx.buys || 0, sells = tx.sells || 0, info = p.info || {};
+  const sites = (info.websites || []).map(w => w.url), socials = (info.socials || []).map(s => s.url);
+  const why = {1: [], 2: [], 3: [], 4: [], 5: []}, red = {1: [], 2: [], 3: [], 4: [], 5: []}, ok = {};
+  let r1 = true;
+  if (liq >= 250e3) why[1].push(`Liquidity ${fb(liq)}`); else { r1 = false; red[1].push(`Liquidity sirf ${fb(liq)} — rug pull/slippage ka bara risk`); }
+  if (age == null || age < 7) { r1 = false; red[1].push(age != null ? `Pair sirf ${age.toFixed(1)} din purana — bilkul naya` : "Age maloom nahi"); } else why[1].push(`Pair ${Math.round(age)} din purana`);
+  if (ch24 != null && ch24 > 60) { r1 = false; red[1].push(`24h mein ${sg(ch24)} — pump & dump ka shak`); }
+  if (liq && vol / liq > 10) { r1 = false; red[1].push("Volume/Liquidity bohat zyada — hype ya wash trading"); }
+  if (sells === 0 && buys > 20) { r1 = false; red[1].push("Koi sell nahi hua — honeypot ka shak"); }
+  ok[1] = r1;
+  const chase = ch24 != null && ch24 >= 20, r2 = !chase && (fng <= 60 || (ch24 || 0) <= 5);
+  if (chase) red[2].push(`24h ${sg(ch24)} — CHASE MAT KARO`); else if (!r2) red[2].push(`Market greedy (${fng}) — FOMO se bacho`); else why[2].push(`FOMO nahi (${sg(ch24)}), market mood ${fng}`);
+  ok[2] = r2;
+  const r3 = ch24 != null && ch24 <= 0 && (ch1 || 0) > -8;
+  if (r3) why[3].push(`Price pullback mein hai (24h ${sg(ch24)})`); else red[3].push("Pullback ka intezar karein, abhi entry nahi");
+  ok[3] = r3;
+  const r4 = sites.length >= 1 && socials.length >= 2 && age != null && age >= 30;
+  if (r4) why[4].push("Website + socials hain"); else red[4].push("Website/socials kam ya project bohat naya — samajhna mushkil");
+  ok[4] = r4;
+  const r5 = fdv >= 50e6 && liq / Math.max(fdv, 1) >= 0.02;
+  if (r5) why[5].push(`FDV ${fb(fdv)}, liquidity ratio theek`); else red[5].push(`FDV ${fb(fdv)} / liquidity ${fb(liq)} — value saabit nahi, sirf hype ho sakta hai`);
+  ok[5] = r5;
+  return finish({id: "dex:" + p.chainId + ":" + bt.address, kind: "dex", name: bt.name, sym: (bt.symbol || "").toUpperCase(), price, price_s: fp(price), ch24, ch7: null, mcap_s: fb(fdv), vol_s: fb(vol), liq_s: fb(liq), rank: null, chase, ok, why, red,
+    unknown: ["contract audit / team maloom nahi", "yeh sirf DEX data hai (CoinGecko par listed nahi)"], zraw: price ? {lo: price * 0.85, hi: price * 0.93, in: false, dex: true} : null, tags: ["Aap ne khud poocha (search) — sirf DEX data"], pos: posPct(null, true, fng),
+    det: {categories: [], chain: p.chainId || "", desc: "", home: sites[0] || "", twitter: socials.find(s => /twitter\.com|x\.com/.test(s)) || "", url: p.url || "", cg: ""}});
+}
+const CG = "https://api.coingecko.com/api/v3";
+async function analyseSymbol(q) {
+  const sym = q.replace(/[^A-Za-z0-9$]/g, "").replace(/^\$/, "").slice(0, 20);
+  if (!sym) throw new Error("Symbol likhein");
+  let fng = 50, trending = new Set();
+  try { fng = +(await getJson("https://api.alternative.me/fng/?limit=1", 2)).data[0].value; } catch (e) {}
+  try { (await getJson(CG + "/search/trending", 1)).coins.forEach(x => trending.add(x.item.id)); } catch (e) {}
+  let cid = null;
+  try {
+    const s = await getJson(CG + "/search?query=" + encodeURIComponent(sym), 3);
+    let cs = s.coins.filter(c => (c.symbol || "").toLowerCase() === sym.toLowerCase());
+    if (!cs.length) cs = s.coins.filter(c => (c.name || "").toLowerCase().includes(sym.toLowerCase()));
+    cs.sort((a, b) => (a.market_cap_rank || 99999) - (b.market_cap_rank || 99999));
+    cid = cs[0] && cs[0].id;
+  } catch (e) {}
+  if (cid) {
+    const rows = await getJson(`${CG}/coins/markets?vs_currency=usd&ids=${cid}&price_change_percentage=1h,24h,7d`);
+    if (rows.length) {
+      let det = null, prices = null;
+      try {
+        const d = await getJson(`${CG}/coins/${cid}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false`, 2);
+        const desc = (d.description && d.description.en || "").replace(/<[^>]+>/g, "").trim();
+        const l = d.links || {};
+        det = {categories: (d.categories || []).filter(Boolean).slice(0, 3), desc: desc ? desc.split(". ")[0].slice(0, 220) : "", home: (l.homepage || []).find(Boolean) || "", twitter: l.twitter_screen_name || "", chain: d.asset_platform_id || "", genesis: d.genesis_date || "", hashing: d.hashing_algorithm || ""};
+      } catch (e) {}
+      try { prices = (await getJson(`${CG}/coins/${cid}/market_chart?vs_currency=usd&days=14`, 2)).prices.map(p => p[1]); } catch (e) {}
+      return analyzeCG(rows[0], det, prices, fng, trending.has(cid));
+    }
+  }
+  const d = await getJson("https://api.dexscreener.com/latest/dex/search?q=" + encodeURIComponent(sym), 2);
+  const c = (d.pairs || []).filter(p => ((p.baseToken || {}).symbol || "").toUpperCase() === sym.toUpperCase()).sort((a, b) => ((b.liquidity || {}).usd || 0) - ((a.liquidity || {}).usd || 0));
+  if (c.length) return analyzeDex(c[0], fng);
+  throw new Error(`'${sym}' nahi mila. Symbol check karein (jaise BTC, ETH, SOL).`);
+}
+
+/* ---------- rendering ---------- */
+function renderMood(m) {
+  if (!m || m.fng == null) { $("mood").className = "card"; $("mood").innerHTML = "Mood data abhi load nahi hua (API limit). Thori der baad 🔄 dabayein."; return; }
+  const g = m.global, maj = (m.majors || []).map(c => `<span><b>${esc(c.sym)}</b> ${esc(c.price)} ${pct(c.ch24)}</span>`).join("");
+  $("mood").className = "card";
+  $("mood").innerHTML = `<div class="row"><div><div class="big">${m.fng}<span class="hint">/100</span></div><div>${esc(m.label)}</div></div>
+    <div class="hint" style="text-align:right">Kal: ${m.fng_prev ?? "?"}<br>Hafta pehle: ${m.fng_week ?? "?"}</div></div>
+    <div class="gauge"><i style="left:${m.fng}%"></i></div>
+    <div class="kv">${g ? `<span>🌍 Total MCap <b>${esc(g.mcap)}</b> ${pct(g.chg)}</span><span>BTC dominance <b>${g.btc_dom.toFixed(1)}%</b></span>` : ""}</div>
+    <div class="kv">${maj}</div><div class="hint">💡 ${esc(m.advice)}</div>`;
+}
+function ruleHtml(r) {
+  const txt = (r.ok ? r.why : (r.red.length ? r.red : r.why)).map(esc).join("<br>") || "-";
+  return `<div class="rule">${r.ok ? "✅" : "❌"} <b style="display:inline">Rule ${r.n}: ${esc(r.name)}</b><br>${txt}</div>`;
+}
+function coinHtml(c, open) {
+  const [cls, em] = VCLS[c.verdict] || ["y", ""];
+  const z = c.zone, d = c.det || {};
+  const links = [d.home, d.cg, d.url].map(safeUrl).filter(Boolean).map(u => `<a href="${u}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 32))}</a>`);
+  if (d.twitter) links.push(`<a href="https://x.com/${encodeURIComponent(d.twitter)}" target="_blank" rel="noopener">X</a>`);
+  const info = [d.categories && d.categories.length ? "Category: " + d.categories.slice(0, 2).join(", ") : "", d.chain ? "Chain: " + d.chain : ""].filter(Boolean).map(esc).join(" | ");
+  return `<div class="card coin${open ? " open" : ""}" onclick="this.classList.toggle('open')">
+    <div class="row"><div><b>${esc(c.name)}</b> <span class="hint">${esc(c.sym)}${c.rank ? " · #" + c.rank : ""}</span></div>
+      <div style="text-align:right"><span class="pill ${cls}">${em} ${esc(c.verdict)}</span> <b>${c.score}/5</b></div></div>
+    <div class="kv"><span>💰 <b>${esc(c.price_s)}</b></span><span>24h ${pct(c.ch24)}</span><span>7d ${pct(c.ch7)}</span></div>
+    ${c.chase ? '<div class="warn">🚫 Chase mat karo — yeh pehle hi bohat bhaag chuka hai.</div>' : ""}
+    <div class="kv">${z ? `<span>🎯 Entry <b>${esc(z.lo)} – ${esc(z.hi)}</b></span>` : ""}${c.stop ? `<span>🛑 SL <b>${esc(c.stop)}</b>${c.stop_pct ? " (-" + c.stop_pct + "%)" : ""}</span>` : ""}<span>💼 ≤${c.pos}% capital</span></div>
+    <div class="hint">Tafseel ke liye tap karein ▾</div>
+    <div class="detail">
+      ${c.rules.map(ruleHtml).join("")}
+      <div class="kv"><span>MCap/FDV ${esc(c.mcap_s)}</span><span>Volume ${esc(c.vol_s)}</span>${c.liq_s ? `<span>Liquidity ${esc(c.liq_s)}</span>` : ""}</div>
+      ${z ? `<div class="hint">${z.dex ? "Pullback ka intezar karein, abhi market buy nahi." : (z.in ? "Price abhi entry zone ke andar hai. Aadhi raqam pehle, baaqi dip par." : "Price zone ke bahar hai — intezar karein.")}</div>` : ""}
+      ${info ? `<div style="margin-top:6px">ℹ️ ${info}</div>` : ""}
+      ${d.desc ? `<div class="hint" style="margin-top:4px">📝 ${esc(d.desc)}</div>` : ""}
+      ${links.length ? `<div style="margin-top:4px">🔗 ${links.join(" · ")}</div>` : ""}
+      ${(c.news || []).map(n => `<div class="hint" style="margin-top:4px">📰 ${esc(n.title)} (${esc(n.src)})</div>`).join("")}
+      ${c.tags && c.tags.length ? `<div class="hint" style="margin-top:4px">🔎 ${c.tags.map(esc).join("; ")}</div>` : ""}
+      ${c.unknown && c.unknown.length ? `<div class="hint" style="margin-top:4px">❓ Jo maloom nahi: ${c.unknown.slice(0, 3).map(esc).join("; ")}</div>` : ""}
+    </div></div>`;
+}
+
+function renderPicks(d) {
+  const res = (d && d.results || []).slice(0, 10);
+  $("scaninfo").textContent = d && d.updated ? `Bot ka aakhri scan: ${ago(d.updated)}` : "";
+  $("picks").innerHTML = res.length ? res.map(c => coinHtml(c)).join("") : '<div class="card hint">Bot ka scan data abhi nahi mila. Neeche search se koi bhi coin parakh sakte hain.</div>';
+  const h = (d && d.history) || [];
+  $("hist").innerHTML = h.length ? h.map(x => `<div class="card"><div class="row"><div><b>${esc(x.a.name)}</b> <span class="hint">${esc(x.a.sym)}</span></div><div><span class="pill ${(VCLS[x.a.verdict] || ["y"])[0]}">${esc(x.a.verdict)}</span> <b>${x.a.score}/5</b></div></div>
+    <div class="hint">${ago(x.t)} · ${x.kind === "scan" ? "auto alert" : "manual scan"} · ${esc(x.a.price_s)}</div></div>`).join("") : '<div class="card hint">Abhi tak koi alert nahi bheja gaya.</div>';
+}
+async function loadMood() {
+  const m = {fng: null, advice: ""};
+  try {
+    const f = (await getJson("https://api.alternative.me/fng/?limit=8", 2)).data.map(x => +x.value);
+    m.fng = f[0]; m.label = fngLabel(f[0]); m.fng_prev = f[1]; m.fng_week = f[f.length - 1];
+    m.advice = f[0] <= 30 ? "Buffett: jab sab dar rahe hon to mauqe talash karo — lekin thora thora aur sirf mazboot coins." : f[0] >= 70 ? "Buffett: jab sab greedy hon to ehtiyat — FOMO se bacho." : "Mood beech ka hai — sabr se achhi entry ka intezar karein.";
+  } catch (e) {}
+  try { const g = (await getJson(CG + "/global", 1)).data; m.global = {mcap: fb(g.total_market_cap.usd), chg: g.market_cap_change_percentage_24h_usd, btc_dom: g.market_cap_percentage.btc}; } catch (e) {}
+  try { m.majors = (await getJson(CG + "/coins/markets?vs_currency=usd&ids=bitcoin,ethereum,solana&price_change_percentage=24h", 1)).map(c => ({sym: c.symbol.toUpperCase(), price: fp(c.current_price), ch24: c.price_change_percentage_24h_in_currency})); } catch (e) {}
+  renderMood(m);
+}
+async function loadPicks() {
+  let d = null;
+  for (const u of DATA_URLS) { try { d = await getJson(u + (u.startsWith("http") ? "?t=" : "?t=") + Date.now(), 1); break; } catch (e) {} }
+  renderPicks(d);
+}
+function load() { loadMood(); loadPicks(); }
+async function analyse() {
+  const q = $("q").value.trim(); if (!q) return;
+  $("go").disabled = true; $("result").innerHTML = '<div class="card hint">⏳ 5 rules par parakh raha hoon… (kuch second lagte hain)</div>';
+  try { $("result").innerHTML = coinHtml(await analyseSymbol(q), true); }
+  catch (e) { $("result").innerHTML = `<div class="err">😕 ${esc(e.message)}</div>`; }
+  $("go").disabled = false;
+}
+$("refresh").onclick = load;
+$("go").onclick = analyse;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") analyse(); });
+load();
+</script>
+</body>
+</html>
