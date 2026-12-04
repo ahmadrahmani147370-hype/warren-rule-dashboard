@@ -32,6 +32,7 @@ button:disabled{opacity:.5}
 .warn{background:rgba(229,72,77,.12);border-radius:8px;padding:6px 8px;margin:6px 0;font-size:13px}
 a{color:var(--link)}
 .sk{opacity:.6}
+.purpose{background:rgba(36,129,204,.12);border-radius:10px;padding:8px 10px;margin:8px 0;font-size:13px}.purpose div{margin-top:3px}
 </style>
 </head>
 <body>
@@ -41,9 +42,15 @@ a{color:var(--link)}
 <h2>Market mood</h2>
 <div id="mood" class="card sk">Load ho raha hai…</div>
 
-<h2>Bot ke top picks</h2>
+<h2>Naye meme / small-cap mauqe</h2>
 <div class="row" style="margin-bottom:8px"><span class="hint" id="scaninfo"></span></div>
 <div id="picks"></div>
+
+<h2>Meri watchlist</h2>
+<div id="watch"></div>
+
+<h2>Alert performance</h2>
+<div id="stats" class="card hint">Load ho raha hai…</div>
 
 <h2>Coin analyse karein</h2>
 <div class="search"><input id="q" placeholder="Symbol likhein, jaise BTC, SOL, PEPE" autocapitalize="characters" autocomplete="off"><button id="go">Parakho</button></div>
@@ -102,7 +109,25 @@ function finish(a) {
   a.zone = z ? {lo: fp(z.lo), hi: fp(z.hi), in: !!z.in, dex: !!z.dex} : null;
   const stop = z ? (a.kind === "cg" ? z.lo * 0.93 : a.price * 0.8) : null;
   a.stop = stop ? fp(stop) : null; a.stop_pct = stop ? Math.round((a.price - stop) / a.price * 100) : null;
-  a.news = []; return a;
+  a.news = []; a.purpose = a.purpose || buildPurpose(a); return a;
+}
+function buildPurpose(a) {
+  const d = a.det || {}, z = a.zraw, fng = window.__fng ?? 50, dex = a.kind === "dex";
+  const entry = z ? (z.in ? a.price : z.hi) : a.price;
+  const T = dex ? [["T1", 1.25], ["T2", 1.5]] : [["T1", 1.10], ["T2", 1.25]];
+  const cat = (d.categories || []).slice(0, 2).join(", ") || d.chain || "";
+  const why = [];
+  if (z && !dex) why.push(z.in ? "Price abhi entry zone mein hai" : `Price zone se upar hai — ${fp(z.lo)}–${fp(z.hi)} par limit order lagayein, market buy nahi`);
+  if (dex) why.push("Pullback par hi lein, market buy nahi");
+  if (fng <= 30) why.push(`Market mein extreme darr (${fng}) — Buffett: mauqa, lekin thora thora lein`); else if (fng >= 70) why.push(`Market greedy (${fng}) — FOMO mein na lein`);
+  why.push("Koi live catalyst check yahan nahi hota (bot ke scan mein trending/X/news check hota hai)");
+  const stopN = a.stop ? parseFloat(String(a.stop).replace(/[$,]/g, "")) : null;
+  const t1 = entry * T[0][1];
+  return {thesis: [a.name + (cat ? ` (${cat})` : "") + (d.desc ? " — " + d.desc.slice(0, 120) : "")], why_now: why,
+    targets: T.map(([l, m]) => ({label: l, price_s: fp(entry * m), pct: Math.round((m - 1) * 100)})),
+    hold: dex ? "Quick swing: 1–3 din. T1 par aadhi position nikaal lein." : "Short swing: 1–3 hafte.",
+    rr: stopN && entry > stopN ? Math.round((t1 - entry) / (entry - stopN) * 10) / 10 : null,
+    invalid: dex ? ["Liquidity 30% se zyada kam ho ya LP unlock ho", "Dev/top holders bechna shuru kar dein"] : [z ? `Daily close ${fp(z.lo)} support ke neeche aaye` : "Support toot jaye", "Volume sookh jaye", "Hack/delisting jaisi manfi news"], x_post: null};
 }
 function analyzeCG(c, det, prices, fng, trending) {
   const price = c.current_price, mcap = c.market_cap || 0, vol = c.total_volume || 0, rank = c.market_cap_rank;
@@ -200,6 +225,7 @@ async function analyseSymbol(q) {
   if (!sym) throw new Error("Symbol likhein");
   let fng = 50, trending = new Set();
   try { fng = +(await getJson("https://api.alternative.me/fng/?limit=1", 2)).data[0].value; } catch (e) {}
+  window.__fng = fng;
   try { (await getJson(CG + "/search/trending", 1)).coins.forEach(x => trending.add(x.item.id)); } catch (e) {}
   let cid = null;
   try {
@@ -244,6 +270,22 @@ function ruleHtml(r) {
   const txt = (r.ok ? r.why : (r.red.length ? r.red : r.why)).map(esc).join("<br>") || "-";
   return `<div class="rule">${r.ok ? "✅" : "❌"} <b style="display:inline">Rule ${r.n}: ${esc(r.name)}</b><br>${txt}</div>`;
 }
+function purposeHtml(c) {
+  const p = c.purpose; if (!p) return "";
+  const L = x => (x || []).map(esc).join("; ");
+  return `<div class="purpose"><b>🎯 Khareedne ka maqsad</b>
+    <div>• <b>Kyun yeh coin:</b> ${esc((p.thesis || []).join(" | "))}</div>
+    <div>• <b>Kyun abhi:</b> ${L((p.why_now || []).slice(0, 4))}</div>
+    <div>• <b>Target:</b> ${(p.targets || []).map(t => `${esc(t.label)} ${esc(t.price_s)} (+${t.pct}%)`).join(" | ")}${p.rr ? ` — R/R 1:${p.rr}` : ""}</div>
+    <div>• <b>Kitni der:</b> ${esc(p.hold)}</div>
+    <div>• <b>Idea ghalat jab:</b> ${L((p.invalid || []).slice(0, 3))}</div>
+    ${p.x_post ? `<div>• 🐦 <a href="${safeUrl(p.x_post)}" target="_blank" rel="noopener">X post</a></div>` : ""}</div>`;
+}
+function secHtml(c) {
+  const s = c.sec; if (!s) return "";
+  const lab = {safe: "🛡️ saaf", risky: "🚨 khatra", unknown: "❔ maloom nahi"}[s.status] || "";
+  return `<div class="kv"><span>Contract security: <b>${lab}</b>${s.extra ? " (" + esc(s.extra) + ")" : ""}</span></div>` + (s.notes || []).map(n => `<div class="hint">${esc(n)}</div>`).join("");
+}
 function coinHtml(c, open) {
   const [cls, em] = VCLS[c.verdict] || ["y", ""];
   const z = c.zone, d = c.det || {};
@@ -254,10 +296,13 @@ function coinHtml(c, open) {
     <div class="row"><div><b>${esc(c.name)}</b> <span class="hint">${esc(c.sym)}${c.rank ? " · #" + c.rank : ""}</span></div>
       <div style="text-align:right"><span class="pill ${cls}">${em} ${esc(c.verdict)}</span> <b>${c.score}/5</b></div></div>
     <div class="kv"><span>💰 <b>${esc(c.price_s)}</b></span><span>24h ${pct(c.ch24)}</span><span>7d ${pct(c.ch7)}</span></div>
+    ${purposeHtml(c)}
     ${c.chase ? '<div class="warn">🚫 Chase mat karo — yeh pehle hi bohat bhaag chuka hai.</div>' : ""}
     <div class="kv">${z ? `<span>🎯 Entry <b>${esc(z.lo)} – ${esc(z.hi)}</b></span>` : ""}${c.stop ? `<span>🛑 SL <b>${esc(c.stop)}</b>${c.stop_pct ? " (-" + c.stop_pct + "%)" : ""}</span>` : ""}<span>💼 ≤${c.pos}% capital</span></div>
     <div class="hint">Tafseel ke liye tap karein ▾</div>
     <div class="detail">
+      ${secHtml(c)}
+      ${c.catalysts && c.catalysts.length ? `<div class="hint">⚡ Catalyst: ${c.catalysts.map(esc).join("; ")}</div>` : ""}
       ${c.rules.map(ruleHtml).join("")}
       <div class="kv"><span>MCap/FDV ${esc(c.mcap_s)}</span><span>Volume ${esc(c.vol_s)}</span>${c.liq_s ? `<span>Liquidity ${esc(c.liq_s)}</span>` : ""}</div>
       ${z ? `<div class="hint">${z.dex ? "Pullback ka intezar karein, abhi market buy nahi." : (z.in ? "Price abhi entry zone ke andar hai. Aadhi raqam pehle, baaqi dip par." : "Price zone ke bahar hai — intezar karein.")}</div>` : ""}
@@ -278,6 +323,23 @@ function renderPicks(d) {
   $("hist").innerHTML = h.length ? h.map(x => `<div class="card"><div class="row"><div><b>${esc(x.a.name)}</b> <span class="hint">${esc(x.a.sym)}</span></div><div><span class="pill ${(VCLS[x.a.verdict] || ["y"])[0]}">${esc(x.a.verdict)}</span> <b>${x.a.score}/5</b></div></div>
     <div class="hint">${ago(x.t)} · ${x.kind === "scan" ? "auto alert" : "manual scan"} · ${esc(x.a.price_s)}</div></div>`).join("") : '<div class="card hint">Abhi tak koi alert nahi bheja gaya.</div>';
 }
+function renderStats(d) {
+  const st = d && d.stats;
+  if (!st || !st.total) { $("stats").className = "card hint"; $("stats").innerHTML = "Abhi koi alert record nahi hua. Alert ke 24h/7d baad hisaab yahan aayega."; return; }
+  const row = (lab, g) => g.n ? `<div>• ${lab}: <b>${g.win}/${g.n}</b> jeete (${Math.round(g.win / g.n * 100)}%), average ${pct(g.avg)}, best ${pct(g.best)}, worst ${pct(g.worst)}</div>` : `<div class="hint">• ${lab}: abhi data nahi</div>`;
+  $("stats").className = "card";
+  $("stats").innerHTML = `<div>Kul alerts: <b>${st.total}</b></div>${row("24 ghante baad", st.h24)}${row("7 din baad", st.d7)}` +
+    (st.recent || []).slice(0, 6).map(r => `<div class="hint">${esc(r.sym)} · ${ago(r.t)}: ${r.ret24 != null ? "24h " + r.ret24 + "% " : ""}${r.ret7 != null ? "7d " + r.ret7 + "%" : ""}${r.ret24 == null && r.ret7 == null ? (r.ret_now != null ? "ab tak " + r.ret_now + "%" : "intezar") : ""}</div>`).join("");
+}
+async function renderWatch(d) {
+  const w = (d && d.watch) || [];
+  if (!w.length) { $("watch").innerHTML = '<div class="card hint">Watchlist khali. Telegram mein <code>/watch SOL 85</code> likhein.</div>'; return; }
+  let prices = {};
+  const ids = w.filter(x => x.id).map(x => x.id);
+  if (ids.length) { try { (await getJson(`${CG}/coins/markets?vs_currency=usd&ids=${ids.join(",")}`, 1)).forEach(r => prices[r.id] = r.current_price); } catch (e) {} }
+  $("watch").innerHTML = w.map(x => { const p = prices[x.id]; return `<div class="card"><div class="row"><div><b>${esc(x.name || x.sym)}</b> <span class="hint">${esc(x.sym)}</span></div><div>${p ? fp(p) : ""}</div></div>
+    <div class="hint">${x.target ? `🎯 Target ${fp(x.target)}${p ? " (" + ((x.target / p - 1) * 100).toFixed(1) + "% door)" : ""}` : "Sirf ±8% hilne par alert"}</div></div>`; }).join("");
+}
 async function loadMood() {
   const m = {fng: null, advice: ""};
   try {
@@ -292,7 +354,7 @@ async function loadMood() {
 async function loadPicks() {
   let d = null;
   for (const u of DATA_URLS) { try { d = await getJson(u + (u.startsWith("http") ? "?t=" : "?t=") + Date.now(), 1); break; } catch (e) {} }
-  renderPicks(d);
+  renderPicks(d); renderStats(d); renderWatch(d);
 }
 function load() { loadMood(); loadPicks(); }
 async function analyse() {
